@@ -26,8 +26,10 @@
  *     registers); stack arguments are not forwarded.
  */
 
+/* dynalib.h is not committed in this repo; it lives in Mochi-Berry/sevm
+   under libdynalib/. Build with -Idynalib_dir (DYNALIB_DIR in CMake). */
 #include "mbjs_runtime.h"
-#include "../libdynalib/dynalib.h"
+#include "dynalib.h"
 
 #include <stdio.h>
 #include <stdlib.h>
