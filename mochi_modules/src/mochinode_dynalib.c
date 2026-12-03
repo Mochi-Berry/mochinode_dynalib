@@ -203,32 +203,60 @@ static MBJSValue dl_module_exports(MBJSContext *ctx, MBJSValueConst this_val,
 
     total = dynalib_exports(s->mod, entries, cap);
     if (total > cap) {
-        DynalibExportEntry *bigger =
-            (DynalibExportEntry *)realloc(entries, total * sizeof *entries);
-        if (bigger) {
-            entries = bigger;
-            total = dynalib_exports(s->mod, entries, total);
+        /* dynalib_exports() reports the TRUE number of exports but only
+         * fills the `cap` it was handed; grow to the real total and re-parse
+         * so the whole table lands in the buffer. The old code kept the
+         * JSON loop at `i < cap`, which silently truncated the listing at
+         * the first 512 exports (KERNELBASE has 1914). */
+        DynalibExportEntry *bigger = (DynalibExportEntry *)realloc(
+            entries, total * sizeof *entries);
+        if (!bigger) {
+            free(entries);
+            set_error("oom");
+            return rt.NewStringLen(ctx, "[]", 2);
         }
+        entries = bigger;
+        cap = total;
+        total = dynalib_exports(s->mod, entries, cap);
     }
 
-    buf = (char *)malloc(total * 192 + 16);
+    /* worst case per record: 2*NAME_MAX (json-escaped, quotes and
+     * backslashes) + ~60 bytes of verbatim punctuation and numbers.
+     * The old `total * 192` assumption overflowed as soon as a long
+     * export name showed up -- snprintf() then returned the *would-be*
+     * length, `used` ran past the end and every later `buf + used`
+     * wrote outside the allocation. Size per entry, and clamp so a
+     * truncation stops the loop instead of walking off the buffer. */
+    size_t per = (size_t)DYNALIB_EXPORT_NAME_MAX * 2 + 64;
+    size_t bufsz = total * per + 16;
+
+    buf = (char *)malloc(bufsz);
     if (!buf) {
         free(entries);
         set_error("oom");
         return rt.NewStringLen(ctx, "[]", 2);
     }
 
-    used += (size_t)snprintf(buf + used, 16, "[");
-    for (i = 0; i < total && i < cap; i++) {
+    used += (size_t)snprintf(buf, 2, "[");
+    for (i = 0; i < total; i++) {
         char name[DYNALIB_EXPORT_NAME_MAX * 2 + 8];
+        int w;
         json_escape(entries[i].name, name, sizeof name);
-        used += (size_t)snprintf(buf + used, total * 192 + 16 - used,
-                                 "%s{\"name\":\"%s\",\"rva\":%u,\"ordinal\":%u}",
-                                 i ? "," : "", name,
-                                 (unsigned)entries[i].rva,
-                                 (unsigned)entries[i].ordinal);
+        w = snprintf(buf + used, bufsz - used,
+                     "%s{\"name\":\"%s\",\"rva\":%u,\"ordinal\":%u}",
+                     i ? "," : "", name,
+                     (unsigned)entries[i].rva,
+                     (unsigned)entries[i].ordinal);
+        if (w < 0)
+            break;
+        if ((size_t)w >= bufsz - used) {     /* would not fit: stop here */
+            used = bufsz - 1;
+            break;
+        }
+        used += (size_t)w;
     }
-    used += (size_t)snprintf(buf + used, 16, "]");
+    if (used + 1 < bufsz)
+        used += (size_t)snprintf(buf + used, bufsz - used, "]");
 
     {
         MBJSValue v = rt.NewStringLen(ctx, buf, used);
