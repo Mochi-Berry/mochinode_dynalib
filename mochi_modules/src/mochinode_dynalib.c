@@ -328,6 +328,17 @@ static MBJSValue dl_resolve_symbol(MBJSContext *ctx, MBJSValueConst this_val,
         }
     }
 
+    if (!have_abi) {
+        /* Without a type contract the stub cannot know which registers to
+         * marshal or where the result lands, so a no-spec call used to emit
+         * a stub that silently returned garbage (e.g. 18446744073709552000
+         * for GetCurrentProcessId). Fail fast instead. */
+        set_error("ABI spec required (e.g. \"u64()\", \"i32(str)\", \"ptr()\")");
+        if (symbol) rt.FreeCString(ctx, symbol);
+        if (spec) rt.FreeCString(ctx, spec);
+        return MBJS_NewInt32(ctx, -1);
+    }
+
     sym = dynalib_resolve(m->mod, (uintptr_t)offset, symbol,
                            have_abi ? &abi : NULL, &err);
     if (symbol) rt.FreeCString(ctx, symbol);
